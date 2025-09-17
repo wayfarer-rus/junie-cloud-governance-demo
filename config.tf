@@ -1,3 +1,14 @@
+variable "db_username" {
+  description = "RDS master username"
+  type        = string
+}
+
+variable "db_password" {
+  description = "RDS master password"
+  type        = string
+  sensitive   = true
+}
+
 resource "aws_vpc" "jetbrains_main" {
   cidr_block = "10.0.0.0/16"
   tags = {
@@ -49,7 +60,7 @@ resource "aws_security_group" "allow_web" {
 
 resource "aws_instance" "api_server" {
   ami                    = "ami-0c0b74d29acd0cd67"
-  instance_type          = "m5.4xlarge"
+  instance_type          = "m5.2xlarge"
   subnet_id              = aws_subnet.private_az_a.id
   vpc_security_group_ids = [aws_security_group.allow_web.id]
 
@@ -66,8 +77,10 @@ resource "aws_instance" "dev_testing" {
   vpc_security_group_ids = [aws_security_group.allow_web.id]
 
   tags = {
-    Name        = "jetbrains-dev-testing"
-    Environment = "dev"
+    Name              = "jetbrains-dev-testing"
+    Environment       = "dev"
+    Schedule          = "business-hours"
+    "Schedule-Enabled" = "true"
   }
 }
 
@@ -87,15 +100,6 @@ resource "aws_volume_attachment" "api_attach" {
   instance_id = aws_instance.api_server.id
 }
 
-resource "aws_ebs_volume" "old_analytics_data" {
-  availability_zone = "us-east-1a"
-  size              = 500
-  type              = "st1"
-
-  tags = {
-    Name = "old-analytics-data-2023"
-  }
-}
 
 resource "aws_s3_bucket" "application_logs" {
   bucket = "jetbrains-app-logs-prod-2024"
@@ -146,8 +150,52 @@ resource "aws_lb" "api_load_balancer" {
   load_balancer_type = "application"
   security_groups    = [aws_security_group.allow_web.id]
   subnets            = [aws_subnet.private_az_a.id]
+  idle_timeout       = 30
 
   tags = {
     Name = "jetbrains-api-load-balancer"
+  }
+}
+
+# S3 lifecycle configurations to reduce storage costs per report 44
+resource "aws_s3_bucket_lifecycle_configuration" "application_logs" {
+  bucket = aws_s3_bucket.application_logs.id
+
+  rule {
+    id     = "logs-to-ia-then-glacier"
+    status = "Enabled"
+
+    filter {}
+
+    transition {
+      days          = 60
+      storage_class = "STANDARD_IA"
+    }
+
+    transition {
+      days          = 365
+      storage_class = "GLACIER"
+    }
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "historical_logs_2022" {
+  bucket = aws_s3_bucket.historical_logs_2022.id
+
+  rule {
+    id     = "historical-to-ia-then-glacier"
+    status = "Enabled"
+
+    filter {}
+
+    transition {
+      days          = 30
+      storage_class = "STANDARD_IA"
+    }
+
+    transition {
+      days          = 365
+      storage_class = "GLACIER"
+    }
   }
 }
